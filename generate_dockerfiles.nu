@@ -21,38 +21,28 @@ def main [
   --pattern (-p): string   # regex matched against data-file paths; filters which `.ncl` files are processed
 ]: any -> list<string> {
   let only_op = if $pattern != null {
-    {|| $in =~ $pattern }
+    { $in =~ $pattern }
   } else {
-    {|| true }
+    { true }
   }
   let datafiles: list<path> = glob ./9.*/[!_]*.ncl | where $only_op
   let template_dir: path = '.' | path join template | path expand
 
-  $datafiles | each { $in | gen-file $template_dir }
+  $datafiles | each {
+    let parts: record = $in | path parse
+    let template: path = $template_dir | path join Dockerfile.ncl
+    let schema: path = $template_dir | path join schema.ncl
+    let outfile: path = [$parts.parent $parts.stem Dockerfile] | path join
+
+    [
+      $'let render = import "($template)" in'
+      $'let { Schema } = import "($schema)" in'
+      $'let config = import "($in)" in'
+      "render (config | Schema)"
+    ] | str join (char lsep) |
+      nickel export --format text --output $outfile o> /dev/null
+
+    $outfile
+  }
 }
 
-# Render one data file to `<parent>/<stem>/Dockerfile` using
-# `template/Dockerfile.ncl`, with the config validated against
-# `template/schema.ncl`.
-#
-# `template_dir` is the absolute path of the directory containing
-# `Dockerfile.ncl` and `schema.ncl` (the repo's `template/` dir).
-#
-# Returns: the path of the generated Dockerfile.
-# The `nickel export` call's stdout is suppressed (`o> /dev/null`);
-# `nickel` errors abort the script via the surrounding shell, so a
-# non-zero exit is the error signal.
-def gen-file [template_dir: path]: path -> string  {
-  let parts: record = $in | path parse
-  let template: path = $template_dir | path join Dockerfile.ncl
-  let schema: path = $template_dir | path join schema.ncl
-  let outfile: path = [$parts.parent $parts.stem Dockerfile] | path join
-
-  $"let render = import \"($template)\" in
-  let { Schema } = import \"($schema)\" in
-  let config = import \"($in)\" in
-  render \(config | Schema\)" |
-    nickel export --format text --output $outfile o> /dev/null
-
-  $outfile
-}
